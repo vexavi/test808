@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Write → Reveal → Self Judge</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 16px; }
+    #wrap { max-width: 900px; margin: 0 auto; }
+    #jp { font-size: 28px; margin: 12px 0 6px; }
+    #timer { font-size: 18px; opacity: 0.8; margin-bottom: 10px; }
+    #reveal { font-size: 26px; margin: 10px 0; min-height: 32px; }
+    canvas {
+      width: 100%;
+      height: 260px;
+      border: 2px solid #333;
+      border-radius: 12px;
+      background: #fff;
+      touch-action: none;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+    button { padding: 10px 14px; border-radius: 10px; border: 1px solid #333; background: #f6f6f6; }
+    button:disabled { opacity: 0.4; }
+    #stats { margin-top: 10px; font-size: 14px; opacity: 0.85; }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <div id="jp">—</div>
+  <div id="timer">Timer: 10.0s</div>
+  <div id="reveal"></div>
+
+  <canvas id="pad"></canvas>
+
+  <div class="row">
+    <button id="startBtn">Start</button>
+    <button id="clearBtn">Clear</button>
+    <button id="correctBtn" disabled>✅ Correct</button>
+    <button id="wrongBtn" disabled>❌ Wrong</button>
+    <button id="nextBtn" disabled>Next</button>
+  </div>
+
+  <div id="stats">Score: 0 / 0 | Streak: 0</div>
+</div>
+
+<script>
+(() => {
+  // ---- Questions ----
+  const questions = [
+    { jp: "旅行する", en: "travel" },
+    { jp: "尊敬する", en: "respect" },
+    { jp: "現れる", en: "appear" },
+    { jp: "女性", en: "woman" },
+    { jp: "紙", en: "paper" },
+  ];
+
+  // ---- State ----
+  let qi = 0;
+  let running = false;
+  let revealed = false;
+  let timeLeftMs = 10_000;
+  let lastTick = null;
+  let rafId = null;
+
+  let correct = 0;
+  let total = 0;
+  let streak = 0;
+
+  // ---- Elements ----
+  const jpEl = document.getElementById("jp");
+  const timerEl = document.getElementById("timer");
+  const revealEl = document.getElementById("reveal");
+  const startBtn = document.getElementById("startBtn");
+  const clearBtn = document.getElementById("clearBtn");
+  const correctBtn = document.getElementById("correctBtn");
+  const wrongBtn = document.getElementById("wrongBtn");
+  const nextBtn = document.getElementById("nextBtn");
+  const statsEl = document.getElementById("stats");
+
+  // ---- Canvas drawing (Option 1: just a writing pad) ----
+  const canvas = document.getElementById("pad");
+  const ctx = canvas.getContext("2d");
+
+  function resizeCanvasToDisplaySize() {
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.floor(rect.width * dpr);
+    const h = Math.floor(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // draw in CSS pixels
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+  }
+  resizeCanvasToDisplaySize();
+  window.addEventListener("resize", resizeCanvasToDisplaySize);
+
+  let isDrawing = false;
+  let lastP = null;
+
+  function canDraw() {
+    // optional: lock drawing after reveal
+    return !revealed;
+  }
+
+  function getPoint(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const pressure = (typeof e.pressure === "number" && e.pressure > 0) ? e.pressure : 0.5;
+    const w = 2 + pressure * 6;
+    return { x, y, w };
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!canDraw()) return;
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    isDrawing = true;
+    lastP = getPoint(e);
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!isDrawing || !lastP || !canDraw()) return;
+    e.preventDefault();
+    const p = getPoint(e);
+    ctx.strokeStyle = "#111";
+    ctx.lineWidth = p.w;
+    ctx.beginPath();
+    ctx.moveTo(lastP.x, lastP.y);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    lastP = p;
+  });
+
+  function endDraw(e) {
+    if (!isDrawing) return;
+    e.preventDefault();
+    isDrawing = false;
+    lastP = null;
+  }
+  canvas.addEventListener("pointerup", endDraw);
+  canvas.addEventListener("pointercancel", endDraw);
+  canvas.addEventListener("pointerleave", endDraw);
+
+  function clearPad() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // ---- Game flow ----
+  function renderQuestion() {
+    const q = questions[qi];
+    jpEl.textContent = `${q.jp}`;
+    revealEl.textContent = "";
+    revealed = false;
+
+    timeLeftMs = 10_000;
+    lastTick = null;
+    timerEl.textContent = `Timer: ${(timeLeftMs/1000).toFixed(1)}s`;
+
+    correctBtn.disabled = true;
+    wrongBtn.disabled = true;
+    nextBtn.disabled = true;
+
+    clearPad();
+  }
+
+  function revealAnswer() {
+    revealed = true;
+    const q = questions[qi];
+    revealEl.textContent = `Answer: ${q.en}`;
+
+    correctBtn.disabled = false;
+    wrongBtn.disabled = false;
+    nextBtn.disabled = false;
+
+    // optional: stop drawing immediately by setting revealed=true (handled by canDraw())
+  }
+
+  function setStats() {
+    statsEl.textContent = `Score: ${correct} / ${total} | Streak: ${streak}`;
+  }
+
+  function tick(ts) {
+    if (!running) return;
+    if (lastTick == null) lastTick = ts;
+    const dt = ts - lastTick;
+    lastTick = ts;
+
+    timeLeftMs = Math.max(0, timeLeftMs - dt);
+    timerEl.textContent = `Timer: ${(timeLeftMs/1000).toFixed(1)}s`;
+
+    if (timeLeftMs <= 0 && !revealed) {
+      running = false;
+      startBtn.textContent = "Start";
+      revealAnswer();
+      return;
+    }
+
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function startTimer() {
+    if (revealed) return; // don't restart after reveal
+    if (running) return;
+    running = true;
+    startBtn.textContent = "Running…";
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function stopTimer() {
+    running = false;
+    startBtn.textContent = "Start";
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = null;
+    lastTick = null;
+  }
+
+  // ---- Buttons ----
+  startBtn.addEventListener("click", () => {
+    if (!running) startTimer();
+  });
+
+  clearBtn.addEventListener("click", clearPad);
+
+  correctBtn.addEventListener("click", () => {
+    if (!revealed) return;
+    total += 1;
+    correct += 1;
+    streak += 1;
+    setStats();
+    correctBtn.disabled = true;
+    wrongBtn.disabled = true;
+  });
+
+  wrongBtn.addEventListener("click", () => {
+    if (!revealed) return;
+    total += 1;
+    streak = 0;
+    setStats();
+    correctBtn.disabled = true;
+    wrongBtn.disabled = true;
+  });
+
+  nextBtn.addEventListener("click", () => {
+    stopTimer();
+    qi = (qi + 1) % questions.length;
+    renderQuestion();
+  });
+
+  // init
+  setStats();
+  renderQuestion();
+})();
+</script>
+</body>
+</html>
